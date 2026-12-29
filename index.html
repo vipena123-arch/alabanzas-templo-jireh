@@ -1470,7 +1470,7 @@
     // Soporta: E/G#, G / C, (E/G#), A (add9), Em-F#-G, am en líneas de acordes,
     // y evita falsos positivos como "Camina", "David" o "A una sola voz".
     // =========================================================
-    const STRUCTURE_RX = /(\[?(?:verso|coro|estribillo|puente|intro|final|pre-coro|interludio|segunda parte|tercera parte)(?: \d+| [IVX]+| final)?\]?:?|primer verso|segundo verso|tercer verso)/gi;
+    const STRUCTURE_RX = /(^|[\s\[\-\(])((?:\[?(?:pre-?coro|verso|coro|estribillo|puente|intro|final|interludio|segunda parte|tercera parte|primer verso|segundo verso|tercer verso)(?:\s+(?:\d+|[IVX]+|final))?\]?:?))(?=$|[\s\]\-:;])/gi;
 
     // Sufijo musical estricto: m, min, maj, M, sus, dim, aug, add, números de extensión y (add9)/(sus4)
     const CHORD_RX = /(^|[\s(\[\/\-:,;])([A-G](?:#|b)?)((?:(?:maj|min|sus|dim|aug|add|m|M)(?:2|4|5|6|7|9|11|13)?|(?:2|4|5|6|7|9|11|13))?(?:(?:maj|min|sus|dim|aug|add|b|#|\+)(?:2|4|5|6|7|9|11|13)?)?(?:\s*\((?:add|sus|maj|min|dim|aug)?\d+\))?)(?:(\s*\/\s*)([A-G](?:#|b)?))?(?=$|[\s)\],.\-:;\/])/g;
@@ -1479,13 +1479,21 @@
 
     function formatLyricsLine(rawLine, transposition) {
       const safeLine = escapeHtml(rawLine);
+      const trimmedLine = safeLine.trim();
+      const lineWordCount = (trimmedLine.match(/[a-zA-ZáéíóúñÁÉÍÓÚÑ]+/g) || []).length;
 
       // 1. Extraer etiquetas de estructura a marcadores seguros para no chocar con acordes
+      // Evita falsos positivos dentro de palabras ("universo", "corona", "coronado", "hasta el final.")
       const structureTokens = [];
-      let work = safeLine.replace(STRUCTURE_RX, (match) => {
+      let work = safeLine.replace(STRUCTURE_RX, (full, prefix, label, offset) => {
+        const hasExplicitDelimiter = /[\[\]:;]/.test(label) || prefix === "-";
+        const isAtLineStart = safeLine.slice(0, offset).trim() === "" && (prefix === "" || prefix === "[" || prefix === "-");
+        if (!hasExplicitDelimiter && !(isAtLineStart && lineWordCount <= 4)) {
+          return full;
+        }
         const idx = structureTokens.length;
-        structureTokens.push(`<span class="structure-highlight">${match}</span>`);
-        return `\u0001S${idx}\u0002`;
+        structureTokens.push(`<span class="structure-highlight">${label}</span>`);
+        return `${prefix}\u0001S${idx}\u0002`;
       });
 
       // Detectar cuántas palabras de letra en español (no acordes) tiene la línea
