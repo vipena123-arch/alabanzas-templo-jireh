@@ -1084,6 +1084,84 @@
       opacity: 1;
       transform: translateX(-50%) translateY(0);
     }
+
+    /* AUTO-SCROLL */
+    .auto-scroll-btn {
+      padding: 0 0.72rem;
+      gap: 0.3rem;
+      font-size: 0.84rem;
+      white-space: nowrap;
+    }
+
+    .auto-scroll-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .speed-badge {
+      min-width: 28px;
+      height: 36px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.88rem;
+      font-weight: 800;
+      color: var(--text-primary);
+    }
+
+    .autoscroll-float {
+      position: fixed;
+      right: 1rem;
+      bottom: max(1rem, env(safe-area-inset-bottom));
+      z-index: 80;
+      display: none;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.42rem 0.5rem;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+
+    body.dark-mode .autoscroll-float {
+      background: rgba(19, 26, 42, 0.94);
+      border-color: var(--border-strong);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+
+    .autoscroll-float.visible {
+      display: inline-flex;
+    }
+
+    .float-speed-label {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+      padding: 0 0.25rem;
+      min-width: 42px;
+      text-align: center;
+    }
+
+    .float-pause-btn {
+      background: var(--accent);
+      color: #ffffff;
+      border: none;
+      border-radius: 9px;
+      height: 36px;
+      padding: 0 0.85rem;
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
+
+    .float-pause-btn:active { transform: scale(0.95); }
   </style>
 </head>
 <body>
@@ -1220,6 +1298,14 @@
             <button type="button" class="t-btn" onclick="changeTranspose(-1)" title="Bajar medio tono">−</button>
             <button type="button" id="transposeDisplay" class="tone-indicator" onclick="resetTranspose()" title="Volver al tono original">0</button>
             <button type="button" class="t-btn" onclick="changeTranspose(1)" title="Subir medio tono">+</button>
+          </div>
+
+          <div class="tool-group">
+            <span class="tool-label">Bajar</span>
+            <button type="button" id="autoScrollBtn" class="t-btn auto-scroll-btn" onclick="toggleAutoScroll()" title="Desplazar letra automáticamente">▶ Auto</button>
+            <button type="button" class="t-btn" onclick="changeAutoScrollSpeed(-1)" title="Más lento">−</button>
+            <span id="autoScrollSpeedDisplay" class="speed-badge" title="Velocidad (1 lento a 5 rápido)">2</span>
+            <button type="button" class="t-btn" onclick="changeAutoScrollSpeed(1)" title="Más rápido">+</button>
           </div>
 
           <div class="tool-group">
@@ -1378,6 +1464,13 @@
     </div>
   </div>
 
+  <div id="autoScrollFloat" class="autoscroll-float" aria-label="Controles de desplazamiento automático">
+    <button type="button" class="t-btn" onclick="changeAutoScrollSpeed(-1)" title="Más lento">−</button>
+    <span id="floatSpeedLabel" class="float-speed-label">Vel 2</span>
+    <button type="button" class="t-btn" onclick="changeAutoScrollSpeed(1)" title="Más rápido">+</button>
+    <button type="button" class="float-pause-btn" onclick="stopAutoScroll()">⏸ Pausar</button>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
@@ -1386,6 +1479,7 @@
     const LOCAL_CHANGES_KEY = "cancioneroLocalChanges";
     const THEME_KEY = "cancioneroTheme";
     const FONTSIZE_KEY = "cancioneroFontSize";
+    const SCROLLSPEED_KEY = "cancioneroScrollSpeed";
 
     // Respaldo extra contra palabras que pudieran confundirse
     const PALABRAS_IGNORADAS = [
@@ -1651,11 +1745,121 @@
     }
 
     function openGuideModal() {
+      stopAutoScroll();
       document.getElementById("guideModal").classList.add("open");
     }
 
     function closeGuideModal() {
       document.getElementById("guideModal").classList.remove("open");
+    }
+
+    // =========================================================
+    // AUTO-SCROLL SUAVE (PARA CANCIONES LARGAS EN iPAD / PC)
+    // =========================================================
+    const SCROLL_SPEEDS = [10, 16, 23, 32, 44]; // px/seg para niveles 1..5
+    let autoScrollSpeedLevel = 2; // por defecto nivel 2 (lento, ideal adoración)
+    let autoScrollActive = false;
+    let autoScrollRafId = null;
+    let autoScrollLastTs = 0;
+    let autoScrollRemainder = 0;
+    let autoScrollTouchPaused = false;
+    let autoScrollResumeTimer = null;
+
+    function updateAutoScrollUI() {
+      const btn = document.getElementById("autoScrollBtn");
+      const speedEl = document.getElementById("autoScrollSpeedDisplay");
+      const floatBox = document.getElementById("autoScrollFloat");
+      const floatLabel = document.getElementById("floatSpeedLabel");
+
+      if (speedEl) speedEl.textContent = String(autoScrollSpeedLevel);
+      if (floatLabel) floatLabel.textContent = `Vel ${autoScrollSpeedLevel}`;
+      if (btn) {
+        btn.classList.toggle("active", autoScrollActive);
+        btn.textContent = autoScrollActive ? "⏸ Pausa" : "▶ Auto";
+      }
+      if (floatBox) {
+        floatBox.classList.toggle("visible", autoScrollActive);
+      }
+    }
+
+    function loadAutoScrollSpeed() {
+      const saved = parseInt(localStorage.getItem(SCROLLSPEED_KEY) || "2", 10);
+      if (!isNaN(saved) && saved >= 1 && saved <= SCROLL_SPEEDS.length) {
+        autoScrollSpeedLevel = saved;
+      }
+      updateAutoScrollUI();
+    }
+
+    function changeAutoScrollSpeed(delta) {
+      const next = Math.min(SCROLL_SPEEDS.length, Math.max(1, autoScrollSpeedLevel + delta));
+      if (next === autoScrollSpeedLevel) return;
+      autoScrollSpeedLevel = next;
+      localStorage.setItem(SCROLLSPEED_KEY, String(autoScrollSpeedLevel));
+      updateAutoScrollUI();
+    }
+
+    function autoScrollStep(timestamp) {
+      if (!autoScrollActive) return;
+
+      if (!autoScrollLastTs) autoScrollLastTs = timestamp;
+      const dt = Math.min((timestamp - autoScrollLastTs) / 1000, 0.1);
+      autoScrollLastTs = timestamp;
+
+      if (!autoScrollTouchPaused) {
+        const lyricsBox = document.getElementById("detailLyrics");
+        const lyricsRect = lyricsBox ? lyricsBox.getBoundingClientRect() : null;
+        const reachedLyricsEnd = lyricsRect && lyricsRect.bottom <= window.innerHeight - 28;
+        const reachedPageEnd = (window.scrollY + window.innerHeight) >= (document.documentElement.scrollHeight - 2);
+
+        if (reachedLyricsEnd || reachedPageEnd) {
+          stopAutoScroll();
+          showToast("Fin de la alabanza");
+          return;
+        }
+
+        const speedPx = SCROLL_SPEEDS[autoScrollSpeedLevel - 1] || 16;
+        autoScrollRemainder += speedPx * dt;
+        if (autoScrollRemainder >= 1) {
+          const px = Math.floor(autoScrollRemainder);
+          autoScrollRemainder -= px;
+          window.scrollBy(0, px);
+        }
+      }
+
+      autoScrollRafId = requestAnimationFrame(autoScrollStep);
+    }
+
+    function startAutoScroll() {
+      if (selectedSongId === null) return;
+      const lyricsBox = document.getElementById("detailLyrics");
+      const lyricsRect = lyricsBox ? lyricsBox.getBoundingClientRect() : null;
+      if (lyricsRect && lyricsRect.bottom <= window.innerHeight - 28) {
+        showToast("Esta canción ya cabe completa en pantalla");
+        return;
+      }
+      autoScrollActive = true;
+      autoScrollLastTs = 0;
+      autoScrollRemainder = 0;
+      autoScrollTouchPaused = false;
+      updateAutoScrollUI();
+      autoScrollRafId = requestAnimationFrame(autoScrollStep);
+    }
+
+    function stopAutoScroll() {
+      if (!autoScrollActive && !autoScrollRafId) return;
+      autoScrollActive = false;
+      autoScrollTouchPaused = false;
+      clearTimeout(autoScrollResumeTimer);
+      if (autoScrollRafId) {
+        cancelAnimationFrame(autoScrollRafId);
+        autoScrollRafId = null;
+      }
+      updateAutoScrollUI();
+    }
+
+    function toggleAutoScroll() {
+      if (autoScrollActive) stopAutoScroll();
+      else startAutoScroll();
     }
 
     async function toggleWakeLock() {
@@ -1688,6 +1892,9 @@
     }
 
     document.addEventListener("visibilitychange", async () => {
+      if (document.visibilityState === "hidden") {
+        stopAutoScroll();
+      }
       if (wakeLockRequested && document.visibilityState === "visible" && "wakeLock" in navigator) {
         try { wakeLockSentinel = await navigator.wakeLock.request("screen"); } catch (_) {}
       }
@@ -2075,6 +2282,7 @@
     }
 
     function showSongDetail(id, scrollOnMobile = false) {
+      stopAutoScroll();
       const song = songs.find(s => s.id === id);
       selectedSongId = id;
       currentTransposition = 0;
@@ -2111,6 +2319,7 @@
     }
 
     function scrollToSongs() {
+      stopAutoScroll();
       document.getElementById("songsPanel").scrollIntoView({ behavior: "smooth", block: "start" });
       setTimeout(() => document.getElementById("filterName").focus(), 350);
     }
@@ -2176,6 +2385,7 @@
     }
 
     function startNewSong() {
+      stopAutoScroll();
       selectedSongId = null;
       document.getElementById("songForm").reset();
       document.getElementById("detailTitle").textContent = "Nueva alabanza";
@@ -2244,9 +2454,28 @@
     function setup() {
       loadTheme();
       loadFontSize();
+      loadAutoScrollSpeed();
       updateFocusButton();
       loadImmediateCache();
       renderSongList();
+
+      // Si el usuario acomoda la pantalla con el dedo, pausar un instante sin pelear con su mano
+      document.addEventListener("touchstart", (e) => {
+        if (!autoScrollActive) return;
+        if (e.target.closest("#autoScrollFloat") || e.target.closest("#transposerToolbar")) return;
+        autoScrollTouchPaused = true;
+        clearTimeout(autoScrollResumeTimer);
+      }, { passive: true });
+      const resumeAfterTouch = () => {
+        if (!autoScrollActive || !autoScrollTouchPaused) return;
+        clearTimeout(autoScrollResumeTimer);
+        autoScrollResumeTimer = setTimeout(() => {
+          autoScrollTouchPaused = false;
+          autoScrollLastTs = 0;
+        }, 650);
+      };
+      document.addEventListener("touchend", resumeAfterTouch, { passive: true });
+      document.addEventListener("touchcancel", resumeAfterTouch, { passive: true });
 
       if (window.innerWidth >= 860 && songs.length > 0) {
         const firstSorted = [...songs].sort((a, b) => (a.name || "").localeCompare(b.name || "", "es"))[0];
@@ -2283,6 +2512,8 @@
           const modal = document.getElementById("guideModal");
           if (modal.classList.contains("open")) {
             closeGuideModal();
+          } else if (autoScrollActive) {
+            stopAutoScroll();
           } else if (document.body.classList.contains("focus-mode")) {
             toggleFocusMode();
           }
